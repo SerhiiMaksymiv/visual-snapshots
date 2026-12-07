@@ -2,13 +2,13 @@
   "name": "visual-snapshots",
   "version": "0.1.0",
   "private": true,
-  "description": "Config-driven visual regression for any website: log in, open pages, compare screenshots against baselines.",
+  "description": "Playwright POM + fixtures framework for visual snapshot tests of any website: log in, open a page, screenshot, compare.",
   "scripts": {
     "check": "tsc --noEmit",
     "pretest": "npm run check",
     "test": "playwright test",
-    "test:headed": "playwright test --headed",
-    "update": "playwright test --update-snapshots=all",
+    "test:ui": "playwright test --headed",
+    "collect": "COLLECT=true playwright test",
     "report": "playwright show-report",
     "list": "playwright test --list"
   },

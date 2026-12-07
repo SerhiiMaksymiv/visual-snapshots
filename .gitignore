@@ -1,5 +1,6 @@
 node_modules/
-.auth/
+src/data/storage/*
+!src/data/storage/.gitkeep
 test-results/
 playwright-report/
 .env

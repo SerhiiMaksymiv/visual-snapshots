@@ -1,64 +1,77 @@
-import 'dotenv/config'
-import { defineConfig, devices, type Project } from '@playwright/test'
-import { sites } from './sites'
-import { authFile, projectName, tagFor, userNames } from './src/define'
+import { defineConfig, devices } from '@playwright/test'
+import { config } from './config'
+import { sites } from './src/data/sites'
 
-const exact = (tag: string) => new RegExp(`${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\s|$)`)
-
-const projects: Project[] = []
-
-for (const site of sites) {
-  for (const user of userNames(site)) {
-    const name = projectName(site.name, user)
-    const grep = exact(tagFor(site.name, user))
-    const use = {
-      ...devices['Desktop Chrome'],
-      baseURL: site.baseURL,
-      viewport: site.viewport ?? { width: 1920, height: 1080 },
-    }
-
-    if (site.login) {
-      projects.push({ name: `setup:${name}`, testMatch: /auth\.setup\.ts/, grep, use })
-    }
-
-    projects.push({
-      name,
-      testMatch: /pages\.spec\.ts/,
-      grep,
-      dependencies: site.login ? [`setup:${name}`] : [],
-      use: { ...use, storageState: site.login ? authFile(site.name, user) : undefined },
-    })
-  }
+const commonProject = {
+  ...devices['Desktop Chrome'],
+  viewport: { width: 1920, height: 1080 },
 }
 
-export default defineConfig({
-  testDir: './tests',
-  outputDir: './test-results',
-  // baselines/<site>-<user>/<page>.png — committed to git
-  snapshotPathTemplate: '{testDir}/../baselines/{projectName}/{arg}{ext}',
-  // First run of a new page writes its baseline instead of failing; `npm run update` refreshes all.
-  updateSnapshots: 'missing',
+/**
+ * One project per site + user. Runs `<name>.<user>.pages.test.ts`
+ * with the storage state saved by that site's login setup.
+ */
+const siteProject = (name: string, user: string, baseURL: string, dependencies: string[] = [`_${name}_setup`]) => ({
+  name: `${name}-${user}`,
+  testDir: config.testDir,
+  testMatch: `${name}.${user}.pages.test.ts`,
+  dependencies,
+  use: {
+    ...commonProject,
+    baseURL,
+    storageState: dependencies.includes(`_${name}_setup`) ? config.loginStorageStateFile(name, user) : undefined,
+  },
+})
 
-  timeout: 90_000,
+/** Login setup for a site: `src/setup/<name>.setup.ts`. */
+const siteSetupProject = (name: string) => ({
+  name: `_${name}_setup`,
+  testDir: config.setup,
+  testMatch: `${name}.setup.ts`,
+  dependencies: ['_setup'],
+  use: { ...commonProject, trace: 'retain-on-failure' as const },
+})
+
+export default defineConfig({
+  timeout: config.timeout,
   expect: {
-    timeout: 30_000,
-    toHaveScreenshot: { animations: 'disabled', caret: 'hide', scale: 'css' },
+    timeout: config.expectTimeout,
+    toHaveScreenshot: {
+      maxDiffPixels: config.maxDiffPixels,
+      animations: 'disabled',
+      caret: 'hide',
+    },
   },
 
-  fullyParallel: true,
-  forbidOnly: !!process.env.CI,
-  retries: Number(process.env.RETRIES ?? 0),
-  workers: process.env.WORKERS ? Number(process.env.WORKERS) : undefined,
+  // Baselines live in one flat folder, named by the Pages enum.
+  snapshotPathTemplate: `${config.snapshots}/{arg}{ext}`,
+  outputDir: config.testResults,
 
-  reporter: [['list'], ['html', { open: 'never' }]],
+  fullyParallel: true,
+  forbidOnly: config.forbidOnly,
+  retries: config.retries,
+  workers: config.workers,
+
+  reporter: [['list'], ['html', { open: 'never', outputFolder: config.playwrightReport }]],
 
   use: {
-    headless: process.env.HEADLESS !== 'false',
-    navigationTimeout: 60_000,
+    headless: config.headless,
+    navigationTimeout: config.navigationTimeout,
     reducedMotion: 'reduce',
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
   },
 
-  projects,
+  projects: [
+    {
+      name: '_setup',
+      testDir: config.setup,
+      testMatch: /global\.setup\.ts/,
+    },
+
+    siteSetupProject('the-internet'),
+
+    siteProject('the-internet', 'user', sites.theInternet.url),
+    siteProject('playwright-docs', 'anonymous', sites.playwrightDocs.url, ['_setup']),
+  ],
 })
