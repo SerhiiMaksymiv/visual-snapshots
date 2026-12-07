@@ -1,0 +1,21 @@
+{
+  "name": "visual-snapshots",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Config-driven visual regression for any website: log in, open pages, compare screenshots against baselines.",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "pretest": "npm run check",
+    "test": "playwright test",
+    "test:headed": "playwright test --headed",
+    "update": "playwright test --update-snapshots=all",
+    "report": "playwright show-report",
+    "list": "playwright test --list"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.63.0",
+    "@types/node": "^22.19.21",
+    "dotenv": "^16.4.5",
+    "typescript": "^5.9.2"
+  }
+}
