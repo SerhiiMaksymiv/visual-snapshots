@@ -2,48 +2,49 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Config-driven visual regression with Playwright: each site is described in one file under `sites/`, and the framework generates login + screenshot projects from it. See `README.md` for the full user-facing option reference.
+Playwright + TypeScript visual snapshot framework for any website, built with the Page Object Model and custom fixtures. Each test opens a page (with a saved login), navigates, takes a screenshot, and ends. The structure mirrors the bg-auto prod visual suite. See `README.md` for the step-by-step "add a website" guide.
 
 ## Commands
 
 ```bash
 npm install && npx playwright install chromium
-cp .env.example .env              # credentials referenced by env('...') in site files
-npm run check                     # tsc --noEmit (the only static check; runs automatically as pretest)
-npm test                          # type-check, then run everything
-npm run update                    # re-capture ALL baselines (--update-snapshots=all)
+cp .env.example .env              # credentials read by envUser() in src/data/sites.ts
+npm run check                     # tsc --noEmit (runs automatically as pretest)
+npm test                          # compare against baselines (saves missing ones)
+npm run collect                   # COLLECT=true: overwrite all baselines
 npm run report                    # HTML report with expected/actual/diff
-npm run list                      # list generated projects/tests without running
+npm run list                      # list projects/tests without running
 ```
 
 Running a subset:
 
 ```bash
-SITES=the-internet npm test                      # one site (unknown names throw)
-npx playwright test --project='the-internet-user' # one site/user; its setup:<project> login runs via dependency
-npx playwright test -g "Tables"                  # by page name
-npm run update -- --project='the-internet-*'     # refresh one site's baselines
+npx playwright test --project=the-internet-user                 # one site/user; _setup + _<site>_setup run via dependencies
+npx playwright test --grep "Tables"                             # by test title
+COLLECT=true npx playwright test --project=the-internet-user    # refresh one project's baselines
 ```
 
-Env knobs: `SITES`, `HEADLESS`, `WORKERS`, `RETRIES`, `SETTLE_MS` (default 500), `MAX_DIFF_PIXELS` (default 200).
+Env knobs (`.env`): `COLLECT`, `headless`, `retries`, `workers`, `screenshotTimeout` (default 1000), `maxDiffPixels` (default 200).
 
 ## Architecture
 
-The data flow is: `sites/*.site.ts` → `sites/index.ts` (registry + `SITES` filter) → consumed by **both** `playwright.config.ts` (to build projects) and the two test files (to generate tests). Adding a site requires registering it in `sites/index.ts`; `sites/_template.sso.ts` is a template and is intentionally not registered.
+Path aliases (`tsconfig.json`): `@config`, `@fixtures/*`, `@pom/*`, `@components/*`, `@data/*`. Tests import `test`/`expect` from `@fixtures/index`, never directly from `@playwright/test`.
 
-Project/test wiring relies on tags, so names in several files must stay in sync (all helpers live in `src/define.ts`):
-- For every site × user, the config creates project `<site>-<user>` (public sites without `login`/`users` use the `anonymous` user) and, if the site has a login, a `setup:<site>-<user>` project it depends on.
-- Both projects match all tests in their file (`auth.setup.ts` / `pages.spec.ts`) but filter them with `grep` on an exact tag `@<site>.<user>` produced by `tagFor()`. The test files loop over the same `sites` list and attach that tag. Changing tag or project naming means changing `tagFor`/`projectName` only.
-- Setup saves storage state to `.auth/<site>-<user>.json` (`authFile()`), which the screenshot project loads as `storageState`.
+- `config.ts`: timeouts, paths, `collect`, `maxDiffPixels`, and `loginStorageStateFile(site, user)` → `src/data/storage/<site>.<user>.auth.storage.json`.
+- `src/data/sites.ts`: site URLs and users, exposed as the `conf` fixture. `envUser()` reads env vars lazily, so a missing var only fails at login.
+- `src/data/data.ts`: the `Pages` enum of baseline file names, `<site>-<user>-<page>.png`.
+- `src/pom/base.page.ts`: `BasePage` (abstract `url`, `open()`, `go()`, `waitForStable()`, `screenshot`, `screenshotMask`, `screenshotClip`), `Component`, and the `@step` decorator. Use `@step` on public page-object methods.
+- `src/pom/<site>/*.page.ts`: page objects. `src/pom/components/`: reusable components.
+- `src/fixtures/pages.ts`: one fixture per page object. `functional.ts`: `conf` and page-error attachment. `index.ts`: merges them.
+- `src/setup/global.setup.ts`: creates folders and clears the old report. `src/setup/<site>.setup.ts`: one `setup()` per user that logs in and saves the storage state.
+- `src/tests/<site>.<user>.pages.test.ts`: `test.describe` + `beforeEach` (open the start page), then one test per screenshot.
 
-Per-page flow (`src/snapshot.ts` `shoot()`): `goto(path)` → site `onPage` → page `before` → `waitFor` → `stabilize()` (domcontentloaded, networkidle capped at 15s, fonts, pending images, `settleMs`) → inject `visibility:hidden` style for site+page `hide` → `toHaveScreenshot` with site+page `mask`. Page-level `maxDiffPixelRatio` takes precedence over `maxDiffPixels`.
-
-Login (`src/login.ts`): either declarative `steps` (with `{{key}}` interpolation from any user field) plus optional `success` check, or a custom async function for SSO/MFA. Credentials use `env('VAR')`, which resolves lazily so a missing env var only fails the site that uses it.
-
-`defineSite()` validates at load time: names must match `/^[a-z0-9_-]+$/`, `login` and `users` must both be present or both absent, page names unique per site, and page `users` must reference defined users.
+Project wiring (`playwright.config.ts`): `_setup` → `siteSetupProject(site)` (`_<site>_setup`, matches `<site>.setup.ts`) → `siteProject(site, user, url)` (project `<site>-<user>`, matches `<site>.<user>.pages.test.ts`, loads that storage state). For public sites, call `siteProject(site, 'anonymous', url, ['_setup'])`: it has no setup and no storage state. File names must follow these patterns or the project matches nothing.
 
 ## Baselines
 
-- Stored at `baselines/<project>/<fileSafe(page name)>.png` and committed to git. Renaming a page (or site/user) orphans the old baseline file and writes a new one; delete the stale file.
-- `updateSnapshots: 'missing'` — a new page's first run writes its baseline and passes.
-- Screenshots render differently across OSes; baselines should be produced on the same OS as CI (README recommends the official Playwright Docker image).
+- Stored flat in `src/data/snapshots/` (`snapshotPathTemplate: <snapshots>/{arg}{ext}`) and committed to git. Saved logins in `src/data/storage/` are git-ignored.
+- Screenshot helpers write the file directly when it is missing or `COLLECT=true`; otherwise they compare with `expect.soft(...).toHaveScreenshot`, so one test can report several diffs.
+- Before each capture, `waitForStable()` waits for domcontentloaded, networkidle (capped at 15s), fonts and pending images, then pauses `screenshotTimeout` ms. `screenshotClip` first asserts the element is visible, so a bad locator fails quickly instead of hanging in `boundingBox()`.
+- Renaming a `Pages` value orphans the old file; delete it.
+- Screenshots render differently on each OS, so produce baselines on the same OS as CI.

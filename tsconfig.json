@@ -7,7 +7,15 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "resolveJsonModule": true,
-    "noEmit": true
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "@config": ["config.ts"],
+      "@fixtures/*": ["src/fixtures/*"],
+      "@pom/*": ["src/pom/*"],
+      "@components/*": ["src/pom/components/*"],
+      "@data/*": ["src/data/*"]
+    }
   },
-  "include": ["playwright.config.ts", "src", "sites", "tests"]
+  "include": ["config.ts", "playwright.config.ts", "src"]
 }

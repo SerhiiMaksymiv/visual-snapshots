@@ -1,100 +1,113 @@
 # visual-snapshots
 
-Config-driven visual regression for any website with Playwright:
+A Playwright + TypeScript framework for visual snapshot tests of any website. It uses the Page Object Model and custom fixtures.
 
-**log in once per user → open each page → (optional interaction) → screenshot → compare with the baseline.**
-
-You describe a site in one file and the framework generates a login setup project and a screenshot project for each user.
+**Flow:** log in once and save the storage state → each test opens a page → navigates/interacts → takes a screenshot → the test ends.
+- A missing baseline is saved.
+- An existing baseline is compared against the new screenshot.
 
 ## Quick start
 
 ```bash
 npm install
 npx playwright install chromium
-cp .env.example .env      # put credentials here
-npm test                  # first run writes baselines, later runs compare
-npm run report            # HTML report with expected / actual / diff
+cp .env.example .env
+npm run collect     # create / overwrite all baselines
+npm test            # compare against baselines
+npm run report      # HTML report with expected / actual / diff
 ```
 
-## How it works
+## Structure
 
-| Step | Where |
-|------|-------|
-| Each site × user becomes a Playwright project `<site>-<user>` (public sites use `<site>-anonymous`) | `playwright.config.ts` |
-| A `setup:<site>-<user>` project logs in and saves the storage state to `.auth/` | `tests/auth.setup.ts`, `src/login.ts` |
-| Each page entry becomes one test: goto → `onPage` → `before` → wait to stabilise → `toHaveScreenshot` | `tests/pages.spec.ts`, `src/snapshot.ts` |
-| Baselines are stored in `baselines/<site>-<user>/<page>.png` and committed to git | `snapshotPathTemplate` |
-
-Baseline modes:
-- **Missing baseline**: it is written, and the test passes (`updateSnapshots: 'missing'`).
-- **Baseline exists**: the screenshot is compared and the test fails if more than `MAX_DIFF_PIXELS` differ.
-- **`npm run update`**: re-captures all baselines (for example, after an intended UI change).
-
-## Adding a site
-
-1. Create `sites/<name>.site.ts` (start from `sites/_template.sso.ts`):
-
-```ts
-import { defineSite, env } from '../src/define'
-
-export default defineSite({
-  name: 'shop',
-  baseURL: 'https://shop.example.com',
-  login: {
-    url: '/login',
-    steps: [
-      { fill: '#email', value: '{{username}}' },
-      { fill: '#password', value: '{{password}}' },
-      { click: 'button[type=submit]' },
-    ],
-    success: { selector: '[data-test=account-menu]' },
-  },
-  users: {
-    admin: { username: env('SHOP_ADMIN_USER'), password: env('SHOP_ADMIN_PASS') },
-    customer: { username: env('SHOP_USER'), password: env('SHOP_PASS') },
-  },
-  hide: ['#cookie-banner'],
-  pages: [
-    { name: 'Home', path: '/' },
-    { name: 'Orders', path: '/orders', mask: ['.order-date'] },
-    { name: 'Admin', path: '/admin', users: ['admin'] },
-  ],
-})
+```
+config.ts                         central config: timeouts, paths, COLLECT, diff threshold
+playwright.config.ts              _setup → _<site>_setup → <site>-<user> projects
+src/
+  data/
+    sites.ts                      site URLs + users (credentials from .env)
+    data.ts                       Pages enum: baseline file names
+    snapshots/                    baselines (committed)
+    storage/                      saved logins (git-ignored)
+  fixtures/
+    index.ts                      merged `test` + `expect` — import from here
+    pages.ts                      page-object fixtures
+    functional.ts                 `conf` (site data), page error collection
+  pom/
+    base.page.ts                  BasePage, Component, @step, screenshot/screenshotMask/screenshotClip
+    components/                   reusable parts (navbar, header...)
+    <site>/*.page.ts              page objects per site
+  setup/
+    global.setup.ts               creates folders, clears old report
+    <site>.setup.ts               logs in each user, saves storage state
+  tests/
+    <site>.<user>.pages.test.ts   one file per site + user
 ```
 
-2. Register it in `sites/index.ts`.
-3. Add its env vars to `.env` (and to your CI secrets).
+## Screenshot helpers (`BasePage`)
 
-### Login options
-- **Declarative steps**: `goto`, `fill`, `click` (with `optional: true` for "Stay signed in?" prompts), `press`, `waitFor`, `waitForUrl`. Values can use `{{username}}`, `{{password}}`, or any other key defined on the user.
-- **Custom function**: `login: async ({ page, user, resolve }) => { ... }` for MFA/TOTP, role switching ("view as"), or API logins.
-- **No login**: leave out `login` and `users`.
+| Method | Use |
+|---|---|
+| `screenshot(Pages.X, { element?, diff?, timeout?, fullPage? })` | Full page, or a single element |
+| `screenshotMask(Pages.X, [locators], element?, diff?)` | Paints over dynamic areas (dates, counters, pagination) |
+| `screenshotClip(Pages.X, locator, { width, height })` | Fixed-size area starting at the element's top-left corner |
 
-### Page options
-`path`, `users`, `before(page)`, `waitFor`, `mask[]`, `hide[]`, `element` (screenshot one element only), `fullPage`, `maxDiffPixels`, `maxDiffPixelRatio`, `settleMs`, `skip`.
-Site-level `mask`, `hide`, `viewport`, and `onPage(page)` apply to every page of the site.
+Before each screenshot, the helpers wait for the page to settle: network idle, fonts and images loaded, and then a pause of `screenshotTimeout` ms. Comparisons use `expect.soft`.
 
-## Running a subset
+## Adding a website
+
+1. **`src/data/sites.ts`**: add the URL and its users:
+   ```ts
+   shop: {
+     url: 'https://shop.example.com',
+     users: {
+       admin: envUser('SHOP_ADMIN_USER', 'SHOP_ADMIN_PASSWORD'),
+       user: envUser('SHOP_USER', 'SHOP_PASSWORD'),
+     },
+   },
+   ```
+2. **`src/pom/shop/*.page.ts`**: create a login page and the pages you screenshot. Each extends `BasePage`, sets `url`, defines locators, and marks methods with `@step`.
+3. **`src/fixtures/pages.ts`**: register the page objects as fixtures.
+4. **`src/setup/shop.setup.ts`**: write one `setup(...)` per user. Each logs in and saves `config.loginStorageStateFile('shop', '<user>')`.
+5. **`src/data/data.ts`**: add `Pages` entries such as `SHOP_ADMIN_HOME_PAGE = 'shop-admin-home-page.png'`.
+6. **`src/tests/shop.admin.pages.test.ts`** (and `shop.user...`):
+   ```ts
+   test.describe('Shop - Admin', async () => {
+     test.beforeEach(async ({ shopHome }) => {
+       await shopHome.open()
+     })
+
+     test('Home', async ({ shopHome }) => {
+       await shopHome.screenshotMask(Pages.SHOP_ADMIN_HOME_PAGE, [shopHome.navbar.cartCount])
+     })
+   })
+   ```
+7. **`playwright.config.ts`**: add the projects:
+   ```ts
+   siteSetupProject('shop'),
+   siteProject('shop', 'admin', sites.shop.url),
+   siteProject('shop', 'user', sites.shop.url),
+   ```
+   A public site needs no setup file: `siteProject('docs', 'anonymous', sites.docs.url, ['_setup'])`.
+
+## Running
 
 ```bash
-SITES=shop npm test                         # one site
-npx playwright test --project='shop-admin'  # one site/user (its login runs automatically)
-npx playwright test -g "Orders"             # by page name
-npm run update -- --project='shop-*'        # refresh one site's baselines
+npx playwright test --project=shop-admin                 # one site/user (its setup runs first)
+npx playwright test --project='shop-*'                   # every user of a site
+npx playwright test --grep "Home"                        # by test title
+COLLECT=true npx playwright test --project=shop-admin    # refresh one project's baselines
+npm run test:ui                                          # headed
 ```
 
-## Environment
+## Environment (`.env`)
 
 | Var | Default | |
-|-----|---------|--|
-| `SITES` | all | Comma-separated list of site names to run |
-| `HEADLESS` | `true` | |
-| `WORKERS` | Playwright default | |
-| `RETRIES` | `0` | |
-| `SETTLE_MS` | `500` | Pause after the page becomes stable, before the screenshot |
-| `MAX_DIFF_PIXELS` | `200` | |
+|---|---|---|
+| `COLLECT` | `false` | `true` overwrites baselines instead of comparing |
+| `headless` | `true` | |
+| `retries` | `0` | |
+| `workers` | Playwright default | |
+| `screenshotTimeout` | `1000` | Pause (ms) after the page is stable, before the screenshot |
+| `maxDiffPixels` | `200` | |
 
-## Tips for stable screenshots
-- Mask dynamic content such as dates, counters, avatars, and pagination.
-- Hide third-party overlays (cookie banners, chat widgets) at site level.
-- Create baselines on the same OS that runs CI (fonts render differently on macOS and Linux). Use the official Playwright Docker image in CI.
+Create baselines on the same operating system that CI uses, because fonts render differently on macOS and Linux.
